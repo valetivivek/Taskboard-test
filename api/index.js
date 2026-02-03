@@ -34,6 +34,10 @@ async function connectDB() {
     return cachedDb;
   }
   
+  if (!process.env.MONGO_URI) {
+    throw new Error('MONGO_URI environment variable is not set');
+  }
+  
   try {
     const conn = await mongoose.connect(process.env.MONGO_URI);
     cachedDb = conn;
@@ -96,7 +100,11 @@ app.use(async (req, res, next) => {
     await connectDB();
     next();
   } catch (error) {
-    res.status(500).json({ message: 'Database connection failed' });
+    console.error('DB Connection Error:', error);
+    res.status(500).json({ 
+      message: 'Database connection failed',
+      hint: process.env.MONGO_URI ? 'Check if MongoDB Atlas IP whitelist includes 0.0.0.0/0' : 'MONGO_URI environment variable is not set'
+    });
   }
 });
 
@@ -106,9 +114,18 @@ app.post('/api/auth/register', async (req, res) => {
   try {
     const { displayName, email, password } = req.body;
     
+    // Validate required fields
+    if (!displayName || !email || !password) {
+      return res.status(400).json({ message: 'Please provide all required fields' });
+    }
+    
+    if (password.length < 6) {
+      return res.status(400).json({ message: 'Password must be at least 6 characters' });
+    }
+    
     const userExists = await User.findOne({ email });
     if (userExists) {
-      return res.status(400).json({ message: 'User already exists' });
+      return res.status(400).json({ message: 'User already exists with this email' });
     }
     
     const user = await User.create({ displayName, email, password });
@@ -121,16 +138,29 @@ app.post('/api/auth/register', async (req, res) => {
       avatar: user.avatar,
     });
   } catch (error) {
-    res.status(400).json({ message: error.message });
+    console.error('Registration error:', error);
+    res.status(400).json({ message: error.message || 'Registration failed' });
   }
 });
 
 app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
+    
+    // Validate required fields
+    if (!email || !password) {
+      return res.status(400).json({ message: 'Please provide email and password' });
+    }
+    
     const user = await User.findOne({ email });
     
-    if (user && (await user.matchPassword(password))) {
+    if (!user) {
+      return res.status(401).json({ message: 'Invalid email or password' });
+    }
+    
+    const isMatch = await user.matchPassword(password);
+    
+    if (isMatch) {
       generateToken(res, user._id);
       res.json({
         _id: user._id,
@@ -142,7 +172,8 @@ app.post('/api/auth/login', async (req, res) => {
       res.status(401).json({ message: 'Invalid email or password' });
     }
   } catch (error) {
-    res.status(500).json({ message: error.message });
+    console.error('Login error:', error);
+    res.status(500).json({ message: error.message || 'Login failed' });
   }
 });
 
@@ -426,6 +457,18 @@ app.delete('/api/cards/:id', protect, async (req, res) => {
 // Health check
 app.get('/api', (req, res) => {
   res.json({ message: 'TaskBoard API', status: 'running' });
+});
+
+// Debug endpoint (remove in production after debugging)
+app.get('/api/health', async (req, res) => {
+  const dbConnected = mongoose.connection.readyState === 1;
+  res.json({
+    status: 'ok',
+    database: dbConnected ? 'connected' : 'disconnected',
+    mongoUri: process.env.MONGO_URI ? 'set' : 'NOT SET',
+    jwtSecret: process.env.JWT_SECRET ? 'set' : 'NOT SET',
+    nodeEnv: process.env.NODE_ENV || 'not set',
+  });
 });
 
 // 404 handler
